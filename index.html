@@ -1204,7 +1204,7 @@ async function loadHomeGeo() {
 // Googleマップに渡す地点：家マークがあれば「緯度,経度」、なければ住所のまま
 function navPoint(address) {
   const g = homeGeo[geoKey(address)];
-  return g ? `${g[0]},${g[1]}` : address;
+  return g && g[0] ? `${g[0]},${g[1]}` : address;
 }
 
 // 駐車場（home_geo の3番目の要素 {P1:[緯度,経度], P2:…}）
