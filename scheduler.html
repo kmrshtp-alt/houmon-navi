@@ -440,17 +440,31 @@ function navPoint(address) {
   return g ? `${g[0]},${g[1]}` : address;
 }
 
+// 駐車場（home_geo の3番目の要素 {P1:[緯度,経度], P2:…}）
+function parksOf(address) {
+  const g = homeGeo[geoKey(address)];
+  return (g && g[2]) || {};
+}
+// 経路に渡す地点：駐車場を選んでいればその座標、それ以外は家マークか住所
+function navOf(p) {
+  const park = parksOf(p.address)[addrToggleState[p.external_id]];
+  return park ? `${park[0]},${park[1]}` : navPoint(getActiveAddress(p));
+}
 function getActiveAddress(p) {
   if (!p) return '';
   if (p.address2 && addrToggleState[p.external_id] === 'secondary') return p.address2;
   return p.address;
 }
 function addrToggleHTML(p) {
-  if (!p || !p.address2) return '';
-  const active = addrToggleState[p.external_id] === 'secondary' ? 'secondary' : 'primary';
+  if (!p) return '';
+  const parks = Object.keys(parksOf(p.address)).sort();
+  if (!p.address2 && !parks.length) return '';
+  const sel = addrToggleState[p.external_id];
+  const active = (sel === 'secondary' && p.address2) || parks.includes(sel) ? sel : 'primary';
   return `<div class="addr-toggle" onclick="event.stopPropagation()">
     <button class="addr-chip ${active==='primary'?'active':''}" onclick="toggleAddr('${p.external_id}','primary')">🏠 自宅</button>
-    <button class="addr-chip ${active==='secondary'?'active':''}" onclick="toggleAddr('${p.external_id}','secondary')">🏥 ${esc(p.address2_label||'一時滞在先')}</button>
+    ${p.address2 ? `<button class="addr-chip ${active==='secondary'?'active':''}" onclick="toggleAddr('${p.external_id}','secondary')">🏥 ${esc(p.address2_label||'一時滞在先')}</button>` : ''}
+    ${parks.map(k => `<button class="addr-chip ${active===k?'active':''}" onclick="toggleAddr('${p.external_id}','${k}')">🅿️ ${k}</button>`).join('')}
   </div>`;
 }
 function toggleAddr(externalId, which) {
@@ -2380,10 +2394,10 @@ function renderResult(result, locations, dateStr, dayName, overrides = {}) {
   const fullList = [CLINIC, ...orderedPatients];
   if (cfg.returnClinic) fullList.push(CLINIC);
   if (fullList.length >= 2) {
-    const origin = encodeURIComponent(navPoint(getActiveAddress(fullList[0]) || fullList[0].address));
-    const destination = encodeURIComponent(navPoint(getActiveAddress(fullList[fullList.length - 1]) || fullList[fullList.length - 1].address));
-    const waypointAddrs = fullList.slice(1, -1).map(p => getActiveAddress(p) || p.address);
-    const waypoints = waypointAddrs.map(a => encodeURIComponent(navPoint(a))).join('|');
+    const origin = encodeURIComponent(navOf(fullList[0]));
+    const destination = encodeURIComponent(navOf(fullList[fullList.length - 1]));
+    const waypointAddrs = fullList.slice(1, -1).map(p => navOf(p));
+    const waypoints = waypointAddrs.map(encodeURIComponent).join('|');
     let url = `https://www.google.com/maps/dir/?api=1&origin=${origin}&destination=${destination}&travelmode=driving`;
     if (waypoints) url += `&waypoints=${waypoints}`;
     document.getElementById('gmap-btn').href = url;
