@@ -422,6 +422,24 @@ let distanceCache = null;   // 直近の距離行列
 
 // 患者ごとの住所切替状態（ページ再読み込みでリセット、常に自宅がデフォルト）
 const addrToggleState = {};
+/* ── カルテの家マーク位置（住所 → 緯度経度） ── */
+// app_settings の home_geo に保存。住所が書き換わると一致しなくなり、住所検索に戻る
+let homeGeo = {};
+function geoKey(s) {
+  return (s || '').normalize('NFKC').replace(/^〒?\s*\d{3}-?\d{4}/, '').replace(/福岡県/, '')
+    .replace(/[\s,、]/g, '').replace(/(丁目|番地の|番地|番|の)/g, '-').replace(/号室?/g, '')
+    .replace(/[−‐–—ー―]/g, '-').replace(/-+/g, '-').replace(/-$/, '');
+}
+async function loadHomeGeo() {
+  const { data } = await db.from('app_settings').select('value').eq('key', 'home_geo').maybeSingle();
+  if (data) homeGeo = JSON.parse(data.value);
+}
+// Googleマップに渡す地点：家マークがあれば「緯度,経度」、なければ住所のまま
+function navPoint(address) {
+  const g = homeGeo[geoKey(address)];
+  return g ? `${g[0]},${g[1]}` : address;
+}
+
 function getActiveAddress(p) {
   if (!p) return '';
   if (p.address2 && addrToggleState[p.external_id] === 'secondary') return p.address2;
@@ -548,6 +566,7 @@ async function init() {
 
   cleanOldOverrides();
   await loadPatients();
+  await loadHomeGeo();
   setupSearch();
   renderTodayList();
   await loadMapsUsage();
@@ -2361,10 +2380,10 @@ function renderResult(result, locations, dateStr, dayName, overrides = {}) {
   const fullList = [CLINIC, ...orderedPatients];
   if (cfg.returnClinic) fullList.push(CLINIC);
   if (fullList.length >= 2) {
-    const origin = encodeURIComponent(getActiveAddress(fullList[0]) || fullList[0].address);
-    const destination = encodeURIComponent(getActiveAddress(fullList[fullList.length - 1]) || fullList[fullList.length - 1].address);
+    const origin = encodeURIComponent(navPoint(getActiveAddress(fullList[0]) || fullList[0].address));
+    const destination = encodeURIComponent(navPoint(getActiveAddress(fullList[fullList.length - 1]) || fullList[fullList.length - 1].address));
     const waypointAddrs = fullList.slice(1, -1).map(p => getActiveAddress(p) || p.address);
-    const waypoints = waypointAddrs.map(encodeURIComponent).join('|');
+    const waypoints = waypointAddrs.map(a => encodeURIComponent(navPoint(a))).join('|');
     let url = `https://www.google.com/maps/dir/?api=1&origin=${origin}&destination=${destination}&travelmode=driving`;
     if (waypoints) url += `&waypoints=${waypoints}`;
     document.getElementById('gmap-btn').href = url;

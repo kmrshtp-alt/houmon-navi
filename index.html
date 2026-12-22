@@ -997,6 +997,7 @@ async function load() {
   if (error) { setStatus('err', '接続エラー'); return; }
   setStatus('ok', '同期中');
   patients = data || [];
+  await loadHomeGeo();
   renderList();
 }
 
@@ -1188,6 +1189,24 @@ function highlightSuggest(items, idx) {
 
 // 患者ごとの住所切替状態（ページ再読み込みでリセット、常に自宅がデフォルト）
 const addrToggleState = {};
+/* ── カルテの家マーク位置（住所 → 緯度経度） ── */
+// app_settings の home_geo に保存。住所が書き換わると一致しなくなり、住所検索に戻る
+let homeGeo = {};
+function geoKey(s) {
+  return (s || '').normalize('NFKC').replace(/^〒?\s*\d{3}-?\d{4}/, '').replace(/福岡県/, '')
+    .replace(/[\s,、]/g, '').replace(/(丁目|番地の|番地|番|の)/g, '-').replace(/号室?/g, '')
+    .replace(/[−‐–—ー―]/g, '-').replace(/-+/g, '-').replace(/-$/, '');
+}
+async function loadHomeGeo() {
+  const { data } = await db.from('app_settings').select('value').eq('key', 'home_geo').maybeSingle();
+  if (data) homeGeo = JSON.parse(data.value);
+}
+// Googleマップに渡す地点：家マークがあれば「緯度,経度」、なければ住所のまま
+function navPoint(address) {
+  const g = homeGeo[geoKey(address)];
+  return g ? `${g[0]},${g[1]}` : address;
+}
+
 function getActiveAddress(p) {
   if (!p) return '';
   if (p.address2 && addrToggleState[p.id] === 'secondary') return p.address2;
@@ -1260,11 +1279,11 @@ function openMaps() {
   const toAddr   = toPatient   ? getActiveAddress(toPatient)   : document.getElementById('to-input').value.trim();
   const isCurrentLoc = fromPatient && fromPatient.id === '__current__';
   if ((!isCurrentLoc && !fromAddr) || !toAddr) return;
-  const d = encodeURIComponent(toAddr);
+  const d = encodeURIComponent(navPoint(toAddr));
   let url = `https://www.google.com/maps/dir/?api=1&destination=${d}&travelmode=driving`;
   // 現在地から出発の場合（fromPatient.id === '__current__'）は origin を省略
   if (!isCurrentLoc) {
-    url += `&origin=${encodeURIComponent(fromAddr)}`;
+    url += `&origin=${encodeURIComponent(navPoint(fromAddr))}`;
   }
   window.open(url, '_blank');
 }
@@ -1740,9 +1759,9 @@ function openFullRoute(segment) {
   }
 
   function buildMapsUrl(stops) {
-    const origin      = encodeURIComponent(getActiveAddress(stops[0]));
-    const destination = encodeURIComponent(getActiveAddress(stops[stops.length - 1]));
-    const waypoints   = stops.slice(1, -1).map(p => encodeURIComponent(getActiveAddress(p))).join('|');
+    const origin      = encodeURIComponent(navPoint(getActiveAddress(stops[0])));
+    const destination = encodeURIComponent(navPoint(getActiveAddress(stops[stops.length - 1])));
+    const waypoints   = stops.slice(1, -1).map(p => encodeURIComponent(navPoint(getActiveAddress(p)))).join('|');
     let url = `https://www.google.com/maps/dir/?api=1&origin=${origin}&destination=${destination}&travelmode=driving`;
     if (waypoints) url += `&waypoints=${waypoints}`;
     return url;
