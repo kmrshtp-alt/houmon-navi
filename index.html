@@ -538,6 +538,10 @@ input[type="text"]:focus { border-color: #1e3d6e; background: white; }
 }
 .drag-handle:active { cursor: grabbing; }
 .drag-placeholder { width: 26px; flex-shrink: 0; }
+.from-here { flex-shrink: 0; font-family: inherit; font-size: 12px; font-weight: 700; color: #1e3d6e; background: #edf2fa; border: 1px solid #90b7de; border-radius: 8px; padding: 8px 10px; cursor: pointer; white-space: nowrap; }
+.from-here.active { background: #1e3d6e; color: #fff; border-color: #1e3d6e; }
+.visit-item.passed .visit-info, .visit-item.passed .visit-num { opacity: 0.4; }
+.today-clear { display: block; margin: 14px auto 0; font-family: inherit; font-size: 12px; color: #94a3b8; background: none; border: none; text-decoration: underline; cursor: pointer; }
 .visit-item.dragging { opacity: 0.35; background: #f8fafc; }
 .visit-item.drag-over { background: #edf2fa; border-radius: 8px; outline: 2px dashed #90b7de; }
 
@@ -1000,6 +1004,7 @@ async function load() {
   patients = data || [];
   await loadHomeGeo();
   renderList();
+  restoreToday();
 }
 
 async function addPatient() {
@@ -1654,12 +1659,81 @@ function setupTodayAutocomplete() {
   });
 }
 
+/* ── 本日のリストを端末に保存 ──
+   ナビに切り替えた間にページが消えても、開き直すと同じリストが出る。
+   保存するのはIDと選択状態だけ（氏名・住所は端末に残さない） */
+const TODAY_KEY = 'kokoharu_today_v1';
+let todayRestored = false;
+let resumeItem = null;   // 「ここから」を押した地点
+let todaySavedAt = null; // 最後にリストを変えた日時
+
+function saveToday() {
+  if (!todayRestored) return;
+  try {
+    if (!todayList.length) { localStorage.removeItem(TODAY_KEY); return; }
+    const full = clinicStart ? [CLINIC_ENTRY, ...todayList] : todayList;
+    localStorage.setItem(TODAY_KEY, JSON.stringify({
+      savedAt: todaySavedAt || Date.now(),
+      resumeAt: full.indexOf(resumeItem),
+      items: todayList.map(p => ({ id: p.id, addr: addrToggleState[p.id] }))
+    }));
+  } catch (e) { /* 保存できない端末でも動作は続ける */ }
+}
+
+function restoreToday() {
+  if (todayRestored || !patients.length) return;
+  todayRestored = true;
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(TODAY_KEY)); } catch (e) {}
+  if (!saved || !saved.items || !saved.items.length || todayList.length) return;
+  const all = [CLINIC_ENTRY, ...getFacilities(), ...patients, ...HOSPITALS];
+  let resume = saved.resumeAt;
+  saved.items.forEach((it, i) => {
+    const p = all.find(x => x.id === it.id);
+    if (!p) { if (resume > i + 1) resume--; return; }  // 削除された患者は飛ばす
+    if (it.addr) addrToggleState[p.id] = it.addr;
+    todayList.push({ ...p });
+  });
+  const full = clinicStart ? [CLINIC_ENTRY, ...todayList] : todayList;
+  resumeItem = full[resume] || null;
+  todaySavedAt = saved.savedAt;
+  if (!todayList.length) return;
+  renderTodayList();
+  showTab('today');
+}
+
+function touchToday() { todaySavedAt = Date.now(); }
+
+function clearToday() {
+  if (!confirm('本日の訪問リストをすべて消しますか？')) return;
+  todayList = []; resumeItem = null; todaySavedAt = null;
+  renderTodayList();
+  document.getElementById('visit-list-card').style.display = 'none';
+  document.getElementById('route-btn-area').innerHTML = '';
+}
+
+/* ── ここから先の経路 ──
+   出発地を指定しないので Google マップは現在地から案内する */
+function openFromHere(i) {
+  const full = clinicStart ? [CLINIC_ENTRY, ...todayList] : todayList;
+  resumeItem = full[i];
+  const stops = full.slice(i).filter(p => (getActiveAddress(p) || '').trim()).slice(0, 10);
+  if (!stops.length) { alert('住所が登録されていません'); return; }
+  let url = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(navOf(stops[stops.length - 1]))}&travelmode=driving`;
+  const way = stops.slice(0, -1).map(p => encodeURIComponent(navOf(p))).join('|');
+  if (way) url += `&waypoints=${way}`;
+  renderTodayList();  // 先に保存してから Google マップへ
+  window.open(url, '_blank');
+}
+
 function addToToday(p) {
+  touchToday();
   todayList.push({ ...p });
   renderTodayList();
 }
 
 function addClinicReturn() {
+  touchToday();
   todayList.push({ ...CLINIC_ENTRY });
   renderTodayList();
 }
@@ -1667,11 +1741,14 @@ function addClinicReturn() {
 function moveVisit(idx, dir) {
   const newIdx = idx + dir;
   if (newIdx < 0 || newIdx >= todayList.length) return;
+  touchToday();
   [todayList[idx], todayList[newIdx]] = [todayList[newIdx], todayList[idx]];
   renderTodayList();
 }
 
 function removeFromToday(i) {
+  touchToday();
+  if (todayList[i] === resumeItem) resumeItem = todayList[i + 1] || null;
   todayList.splice(i, 1);
   renderTodayList();
 }
@@ -1681,6 +1758,8 @@ function renderTodayList() {
   const list = document.getElementById('visit-list');
   const btn  = document.getElementById('calc-btn');
   const fullList = clinicStart ? [CLINIC_ENTRY, ...todayList] : todayList;
+
+  saveToday();
 
   const btnArea = document.getElementById('route-btn-area');
   if (fullList.length === 0) { card.style.display = 'none'; btnArea.innerHTML = ''; return; }
@@ -1699,6 +1778,14 @@ function renderTodayList() {
     btnArea.innerHTML = `<button class="calc-btn" ${fullList.length < 2 ? 'disabled' : ''} onclick="openFullRoute()">🗺️ Google Maps で全行程を開く</button>`;
   }
 
+  if (todayList.length) {
+    const d = new Date(todaySavedAt || Date.now());
+    const old = d.toDateString() !== new Date().toDateString()
+      ? `<div style="font-size:12px;color:#92400e;text-align:center;margin-top:8px">${d.getMonth() + 1}月${d.getDate()}日に作ったリストです</div>` : '';
+    btnArea.innerHTML += `${old}<button class="today-clear" onclick="clearToday()">リストを全部消す</button>`;
+  }
+
+  const resumeIdx = fullList.indexOf(resumeItem);
   const mobile = window.innerWidth <= 640 || ('ontouchstart' in window);
   list.innerHTML = fullList.map((p, i) => {
     const isFixed = i === 0 && clinicStart;
@@ -1713,7 +1800,7 @@ function renderTodayList() {
         : `<div class="drag-handle" title="ドラッグで並び替え">⠿</div>`
     );
     return `
-    <div class="visit-item${(!isFixed && !mobile) ? ' draggable' : ''}"
+    <div class="visit-item${(!isFixed && !mobile) ? ' draggable' : ''}${i < resumeIdx ? ' passed' : ''}"
          ${(!isFixed && !mobile) ? `draggable="true" data-tidx="${tidx}"` : ''}>
       ${reorder}
       <div class="visit-num ${isClinicColor ? 'clinic' : ''}">${i + 1}</div>
@@ -1721,6 +1808,7 @@ function renderTodayList() {
         <div class="visit-name">${p.isFacility ? '🏢 ' : ''}${esc(p.name)}${p.facility ?` <span style="font-size:11px;color:#1e3d6e;font-weight:600">🏢 ${esc(p.facility)}</span>` : ''}</div>
         <div class="visit-addr">${esc(getActiveAddress(p))}${addrToggleHTML(p, 'today')}</div>
       </div>
+      ${isFixed ? '' : `<button class="from-here${i === resumeIdx ? ' active' : ''}" onclick="openFromHere(${i})">ここから</button>`}
       ${isFixed ? '' : `<button class="visit-del" onclick="removeFromToday(${tidx})">✕</button>`}
     </div>`;
   }).join('');
@@ -1752,6 +1840,7 @@ function setupDragReorder() {
       e.preventDefault();
       const destIdx = parseInt(item.dataset.tidx);
       if (isNaN(dragSrcIdx) || isNaN(destIdx) || dragSrcIdx === destIdx) return;
+      touchToday();
       const [moved] = todayList.splice(dragSrcIdx, 1);
       todayList.splice(destIdx, 0, moved);
       renderTodayList();
